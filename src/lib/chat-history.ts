@@ -9,9 +9,21 @@ export interface ChatConversation {
   updatedAt: string;
 }
 
+export interface ChatSources {
+  kb: {
+    doc_name: string;
+    heading_path: string;
+    page: number | null;
+    confidence: number;
+    excerpt: string;
+  }[];
+  web: { title: string; url: string }[];
+}
+
 export interface ChatMessageData {
   role: "user" | "assistant";
   content: string;
+  sources?: ChatSources;
   analysis?: {
     claims: {
       claim: string;

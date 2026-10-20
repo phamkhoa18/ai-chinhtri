@@ -1,5 +1,5 @@
 import { analysisCompletion, chatCompletion, chatCompletionStream, extractContent } from "./fpt-ai";
-import { search as vectorSearch } from "./vector-store";
+import { ragSearch, relevantContext } from "./rag-client";
 import { searchWeb } from "./web-search";
 import type OpenAI from "openai";
 
@@ -453,97 +453,6 @@ function generateFallbackQueries(
 }
 
 /**
- * Step 2b: Search for evidence from web and knowledge base
- */
-async function findEvidence(
-  claims: DetectedClaim[],
-  originalText: string
-): Promise<{ sources: SourceEvidence[]; ragContext: string[] }> {
-  // ─── PARALLEL: Run RAG search + AI query generation + fallback web search simultaneously ───
-  const fallbackQueries = generateFallbackQueries(claims, originalText);
-
-  const [aiQueries, ragContext, fallbackWebResults] = await Promise.all([
-    // AI query generation (timeout 15s)
-    withTimeout(
-      () => generateSearchQueries(claims),
-      15_000,
-      [] as string[],
-      "AI search query generation"
-    ),
-    // RAG search (timeout 10s)
-    withTimeout(
-      async () => {
-        try {
-          const ragResults = await vectorSearch(originalText, 3);
-          return ragResults
-            .filter((r) => r.score > 0.3)
-            .map((r) => `[${r.document_name}]: ${r.content}`);
-        } catch {
-          return [];
-        }
-      },
-      10_000,
-      [] as string[],
-      "RAG search"
-    ),
-    // Start searching with fallback queries immediately (don't wait for AI)
-    withTimeout(
-      async () => {
-        const promises = fallbackQueries.slice(0, 3).map((q) => searchWeb(q));
-        const results = await Promise.all(promises);
-        return results.flat();
-      },
-      20_000,
-      [] as { title: string; snippet: string; url: string }[],
-      "Fallback web search"
-    ),
-  ]);
-
-  // If AI generated queries, search with those too
-  let aiWebResults: { title: string; snippet: string; url: string }[] = [];
-  if (aiQueries.length > 0) {
-    console.log(`[Evidence] AI generated ${aiQueries.length} queries, searching...`);
-    aiWebResults = await withTimeout(
-      async () => {
-        const promises = aiQueries.slice(0, 3).map((q) => searchWeb(q));
-        const results = await Promise.all(promises);
-        return results.flat();
-      },
-      20_000,
-      [],
-      "AI web search"
-    );
-  }
-
-  // Merge and deduplicate results (AI results first = higher priority)
-  const allWebResults = [...aiWebResults, ...fallbackWebResults];
-  console.log(`[Evidence] Total raw results: ${allWebResults.length}`);
-
-  const seen = new Set<string>();
-  const uniqueResults = allWebResults.filter((r) => {
-    if (seen.has(r.url)) return false;
-    seen.add(r.url);
-    return true;
-  });
-
-  // Skip page fetch — DuckDuckGo snippets are sufficient for citation
-  const sources: SourceEvidence[] = uniqueResults
-    .slice(0, 5)
-    .filter((r) => r.snippet)
-    .map((r) => ({
-      title: r.title,
-      url: r.url,
-      snippet: r.snippet,
-      relevance: "",
-    }));
-
-  console.log(`[Evidence] Final sources: ${sources.length}`);
-  sources.forEach((s) => console.log(`  - ${s.title}: ${s.url}`));
-
-  return { sources, ragContext };
-}
-
-/**
  * Step 3: Generate rebuttal article — STREAMING version
  * Yields content chunks via ProgressCallback for real-time display.
  */
@@ -663,11 +572,9 @@ export async function analyzeTextWithProgress(
     withTimeout(
       async () => {
         try {
-          const ragResults = await vectorSearch(text, 3);
-          return ragResults
-            .filter((r) => r.score > 0.3)
-            .map((r) => `[${r.document_name}]: ${r.content}`);
-        } catch {
+          return relevantContext(await ragSearch(text, 4));
+        } catch (error) {
+          console.error("[Pipeline] RAG error:", (error as Error).message);
           return [];
         }
       },

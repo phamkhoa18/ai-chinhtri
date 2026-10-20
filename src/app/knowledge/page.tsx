@@ -26,6 +26,10 @@ interface DocumentInfo {
   chunk_count: number;
   file_type: string | null;
   file_size: number;
+  status: "processing" | "pending_review" | "approved" | "rejected" | "failed";
+  stage: string | null;
+  progress: number | null;
+  error: string | null;
 }
 
 export default function KnowledgePage() {
@@ -69,6 +73,33 @@ export default function KnowledgePage() {
       return () => clearTimeout(timer);
     }
   }, [notification]);
+
+  // Tài liệu được xử lý nền ở dịch vụ RAG: hỏi lại định kỳ cho đến khi xong
+  const hasProcessing = documents.some((d) => d.status === "processing");
+  useEffect(() => {
+    if (!hasProcessing) return;
+    const timer = setInterval(fetchDocuments, 2000);
+    return () => clearInterval(timer);
+  }, [hasProcessing, fetchDocuments]);
+
+  const handleReview = async (id: string, action: "approve" | "reject") => {
+    try {
+      const res = await fetch("/api/documents", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Không thể duyệt tài liệu");
+      setNotification({
+        type: "success",
+        message: action === "approve" ? "Đã duyệt — tài liệu bắt đầu được dùng để trả lời" : "Đã từ chối tài liệu",
+      });
+      fetchDocuments();
+    } catch (error) {
+      setNotification({ type: "error", message: (error as Error).message });
+    }
+  };
 
   const handleFileUpload = async (file: File) => {
     setIsUploading(true);
@@ -234,7 +265,7 @@ export default function KnowledgePage() {
               onClick={() => {
                 const input = document.createElement("input");
                 input.type = "file";
-                input.accept = ".pdf,.docx,.doc,.txt,.md,.csv";
+                input.accept = ".pdf,.docx,.txt,.md,.csv";
                 input.onchange = (e) => {
                   const file = (e.target as HTMLInputElement).files?.[0];
                   if (file) handleFileUpload(file);
@@ -342,10 +373,12 @@ export default function KnowledgePage() {
                       {doc.name}
                     </p>
                     <div className="flex flex-wrap items-center gap-x-3 mt-1 text-xs text-stone-400">
-                      <span className="flex items-center gap-1">
-                        <Layers className="w-3 h-3" />
-                        {doc.chunk_count} đoạn
-                      </span>
+                      {doc.status !== "processing" && doc.status !== "failed" && (
+                        <span className="flex items-center gap-1">
+                          <Layers className="w-3 h-3" />
+                          {doc.chunk_count} đoạn
+                        </span>
+                      )}
                       <span className="flex items-center gap-1">
                         <HardDrive className="w-3 h-3" />
                         {formatFileSize(doc.file_size)}
@@ -354,8 +387,51 @@ export default function KnowledgePage() {
                         <Clock className="w-3 h-3" />
                         {formatDate(doc.created_at)}
                       </span>
+                      {doc.status === "pending_review" && (
+                        <Badge className="bg-amber-50 text-amber-700 text-[10px] border-0">Chờ duyệt — chưa được dùng để trả lời</Badge>
+                      )}
+                      {doc.status === "approved" && (
+                        <Badge className="bg-emerald-50 text-emerald-700 text-[10px] border-0">Đã duyệt</Badge>
+                      )}
+                      {doc.status === "rejected" && (
+                        <Badge className="bg-stone-100 text-stone-500 text-[10px] border-0">Đã từ chối</Badge>
+                      )}
                     </div>
+                    {doc.status === "processing" && (
+                      <div className="mt-2">
+                        <Progress value={doc.progress ?? 0} className="h-1" />
+                        <p className="text-[11px] text-stone-400 mt-1 flex items-center gap-1.5">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          {doc.stage || "Đang xử lý..."}
+                        </p>
+                      </div>
+                    )}
+                    {doc.status === "failed" && (
+                      <p className="text-xs text-red-600 mt-1.5 flex items-start gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                        {doc.error || "Xử lý tài liệu thất bại"}
+                      </p>
+                    )}
                   </div>
+                  {doc.status === "pending_review" && (
+                    <div className="flex gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                        onClick={() => handleReview(doc.id, "approve")}
+                      >
+                        Duyệt
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => handleReview(doc.id, "reject")}
+                      >
+                        Từ chối
+                      </Button>
+                    </div>
+                  )}
                   <Button
                     variant="ghost"
                     size="icon"

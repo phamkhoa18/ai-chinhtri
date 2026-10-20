@@ -21,6 +21,8 @@ import {
   Trash2,
   X,
   MessageSquare,
+  Flag,
+  BookMarked,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +35,7 @@ import {
   createConversation,
   type ChatConversation,
   type ChatMessageData,
+  type ChatSources,
 } from "@/lib/chat-history";
 
 interface DetectedClaim {
@@ -61,7 +64,145 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   analysis?: AnalysisResult;
+  sources?: ChatSources;
   isStreaming?: boolean;
+}
+
+const FEEDBACK_REASONS: [string, string][] = [
+  ["sai_thong_tin", "Sai thông tin"],
+  ["thieu_nguon", "Thiếu nguồn / nguồn không đúng"],
+  ["ngoai_pham_vi", "Ngoài phạm vi chuyên môn"],
+  ["nhay_cam", "Nội dung nhạy cảm / không phù hợp"],
+  ["khac", "Khác"],
+];
+
+/** Nút "Báo câu trả lời chưa đúng" — gửi câu hỏi, câu trả lời và nguồn cho cán bộ kiểm duyệt. */
+function FeedbackButton({
+  question,
+  answer,
+  sources,
+  mode,
+}: {
+  question: string;
+  answer: string;
+  sources: unknown[];
+  mode: "chat" | "analyze";
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("sai_thong_tin");
+  const [comment, setComment] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const [error, setError] = useState("");
+
+  const send = async () => {
+    setState("sending");
+    setError("");
+    try {
+      const res = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, answer, sources, mode, reason, comment }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Lỗi (${res.status})`);
+      setState("sent");
+    } catch (e) {
+      setError((e as Error).message);
+      setState("idle");
+    }
+  };
+
+  if (state === "sent") {
+    return (
+      <p className="text-[11px] text-emerald-600 flex items-center gap-1 mt-2">
+        <Check className="w-3 h-3" /> Đã gửi phản ánh tới cán bộ kiểm duyệt.
+      </p>
+    );
+  }
+  return (
+    <div className="mt-2">
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="text-[11px] text-stone-400 hover:text-vn-red flex items-center gap-1 transition-colors"
+        >
+          <Flag className="w-3 h-3" /> Báo câu trả lời chưa đúng / không phù hợp
+        </button>
+      ) : (
+        <div className="rounded-xl border border-stone-200 bg-white p-3 space-y-2 max-w-md">
+          <select
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full text-xs rounded-lg border border-stone-200 bg-stone-50 px-2 py-1.5"
+          >
+            {FEEDBACK_REASONS.map(([v, l]) => (
+              <option key={v} value={v}>{l}</option>
+            ))}
+          </select>
+          <textarea
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            placeholder="Mô tả ngắn gọn vấn đề (không bắt buộc)"
+            rows={2}
+            className="w-full text-xs rounded-lg border border-stone-200 bg-stone-50 px-2 py-1.5 resize-none"
+          />
+          {error && <p className="text-[11px] text-red-600">{error}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={send}
+              disabled={state === "sending"}
+              className="text-xs font-semibold bg-vn-red text-white rounded-lg px-3 py-1.5 disabled:opacity-50"
+            >
+              {state === "sending" ? "Đang gửi..." : "Gửi phản ánh"}
+            </button>
+            <button type="button" onClick={() => setOpen(false)} className="text-xs text-stone-500 px-2">
+              Hủy
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Khung "Nguồn tham chiếu" cho chế độ hỏi đáp. */
+function SourcesPanel({ sources }: { sources: ChatSources }) {
+  const hasAny = sources.kb.length > 0 || sources.web.length > 0;
+  return (
+    <div className="mt-3 pt-3 border-t border-stone-200/80">
+      <p className="text-[11px] font-semibold text-stone-500 flex items-center gap-1 mb-1.5">
+        <BookMarked className="w-3 h-3" /> Nguồn tham chiếu
+      </p>
+      {!hasAny ? (
+        <p className="text-[11px] text-stone-400 leading-relaxed">
+          Không có tài liệu nào trong kho đã duyệt đạt ngưỡng tin cậy cho câu hỏi này — nội dung trả lời không có căn cứ từ kho tài liệu, cần đối chiếu thêm.
+        </p>
+      ) : (
+        <ul className="space-y-1.5">
+          {sources.kb.map((s, i) => (
+            <li key={`kb-${i}`} className="text-[11px] text-stone-600 leading-snug">
+              <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-50 text-amber-700 font-semibold">Kho tài liệu</span>
+              {s.doc_name}
+              {s.heading_path ? ` — ${s.heading_path}` : ""}
+              {s.page ? ` (tr. ${s.page})` : ""}
+              <span className="text-stone-400"> · độ tin cậy {Math.round(s.confidence * 100)}%</span>
+              <span className="block text-stone-400 mt-0.5 line-clamp-2">{s.excerpt}</span>
+            </li>
+          ))}
+          {sources.web.map((s, i) => (
+            <li key={`web-${i}`} className="text-[11px] text-stone-600 leading-snug">
+              <span className="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-emerald-50 text-emerald-700 font-semibold">Báo chính thống</span>
+              <a href={s.url} target="_blank" rel="noopener noreferrer" className="hover:text-vn-red underline-offset-2 hover:underline break-all">
+                {s.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 /** Live elapsed-time counter shown during analysis */
@@ -113,6 +254,7 @@ export default function ChatPage() {
         role: m.role,
         content: m.content,
         analysis: m.analysis,
+        sources: m.sources,
       }));
       saveConversation(conv);
       setConversations(listConversations());
@@ -152,6 +294,7 @@ export default function ChatPage() {
         role: m.role,
         content: m.content,
         analysis: m.analysis,
+        sources: m.sources,
       }))
     );
     setShowHistory(false);
@@ -208,6 +351,7 @@ export default function ChatPage() {
     let partialResult: AnalysisResult | null = null;
     let currentPhase = "";
     let fullContent = "";
+    let chatSources: ChatSources | undefined;
     let isAnalyzeMode = false;
 
     try {
@@ -332,6 +476,10 @@ export default function ChatPage() {
               }
 
               // ── Chat mode events ──
+              if (event.sources) {
+                chatSources = event.sources as ChatSources;
+                continue;
+              }
               if (event.content !== undefined) {
                 fullContent += event.content || "";
                 setMessages((prev) => {
@@ -367,7 +515,7 @@ export default function ChatPage() {
         setMessages((prev) => {
           const updated = [...prev];
           const last = updated[updated.length - 1];
-          if (last) updated[updated.length - 1] = { ...last, isStreaming: false };
+          if (last) updated[updated.length - 1] = { ...last, isStreaming: false, sources: chatSources };
           return updated;
         });
       }
@@ -765,6 +913,12 @@ export default function ChatPage() {
                         <div className="text-sm text-stone-700 leading-relaxed break-words">
                           <Markdown content={msg.content} />
                         </div>
+                        <FeedbackButton
+                          question={messages[i - 1]?.content || ""}
+                          answer={msg.content}
+                          sources={msg.analysis.sources.map((s) => ({ title: s.title, url: s.url }))}
+                          mode="analyze"
+                        />
                       </div>
                     </div>
                   )}
@@ -786,6 +940,20 @@ export default function ChatPage() {
                         )}
                         {msg.isStreaming && msg.content && (
                           <span className="inline-block w-1.5 h-4 bg-vn-red/60 animate-pulse ml-0.5 align-text-bottom rounded-sm" />
+                        )}
+                        {!msg.isStreaming && msg.sources && msg.content && (
+                          <SourcesPanel sources={msg.sources} />
+                        )}
+                        {!msg.isStreaming && msg.content && !msg.content.startsWith("Lỗi:") && (
+                          <FeedbackButton
+                            question={messages[i - 1]?.content || ""}
+                            answer={msg.content}
+                            sources={[
+                              ...(msg.sources?.kb ?? []),
+                              ...(msg.sources?.web ?? []),
+                            ]}
+                            mode="chat"
+                          />
                         )}
                       </div>
                     </div>

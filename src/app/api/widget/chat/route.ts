@@ -1,8 +1,10 @@
 import { NextRequest } from "next/server";
 import { getBot, isDomainAllowed, BotConfig } from "@/lib/bot-store";
 import { chatCompletionStream } from "@/lib/fpt-ai";
-import { search as vectorSearch, SearchResult } from "@/lib/vector-store";
+import { ragSearch, relevantContext } from "@/lib/rag-client";
 import { searchWeb } from "@/lib/web-search";
+import { clientIp } from "@/lib/auth";
+import { rateLimit, tooMany } from "@/lib/rate-limit";
 import type OpenAI from "openai";
 
 /**
@@ -11,7 +13,19 @@ import type OpenAI from "openai";
  */
 export async function POST(request: NextRequest) {
   try {
-    const { botId, messages } = await request.json();
+    // Widget công khai: giới hạn 15 lượt / phút cho mỗi địa chỉ mạng
+    const limit = rateLimit(`widget:${clientIp(request)}`, 15, 60_000);
+    if (!limit.ok) return tooMany(limit);
+
+    const payload = await request.json();
+    const botId = payload.botId;
+    // Chỉ nhận user/assistant, không cho chèn "system"; giới hạn độ dài mỗi tin
+    const messages = (Array.isArray(payload.messages) ? payload.messages : [])
+      .filter(
+        (m: { role?: string; content?: unknown }) =>
+          (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string"
+      )
+      .map((m: { role: string; content: string }) => ({ role: m.role, content: m.content.slice(0, 4000) }));
 
     if (!botId) {
       return Response.json({ error: "Thiếu botId" }, { status: 400 });
@@ -50,12 +64,12 @@ export async function POST(request: NextRequest) {
     let webContext = "";
 
     const [ragResults, webResults] = await Promise.all([
-      // RAG search
+      // RAG search (dịch vụ Python: hybrid + rerank)
       (async () => {
         try {
-          const results = await vectorSearch(lastMessage, 3);
-          return results.filter((r: SearchResult) => r.score > 0.3);
-        } catch {
+          return relevantContext(await ragSearch(lastMessage, 4));
+        } catch (error) {
+          console.error("[WidgetChat] RAG error:", (error as Error).message);
           return [];
         }
       })(),
@@ -73,8 +87,7 @@ export async function POST(request: NextRequest) {
 
     if (ragResults.length > 0) {
       ragContext =
-        "\n\n📚 TÀI LIỆU THAM KHẢO (Knowledge Base):\n" +
-        ragResults.map((r: SearchResult) => `[${r.document_name}]: ${r.content}`).join("\n\n");
+        "\n\n📚 TÀI LIỆU THAM KHẢO (Knowledge Base):\n" + ragResults.join("\n\n");
     }
 
     if (webResults.length > 0) {

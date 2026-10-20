@@ -4,14 +4,57 @@ export interface SearchResult {
   url: string;
 }
 
+/**
+ * Kiểm soát tra cứu Internet:
+ *  - WEB_SEARCH_ENABLED=false  → tắt hoàn toàn (chế độ khép kín, không gửi gì ra ngoài).
+ *  - Chỉ tìm và chỉ nhận kết quả thuộc danh sách tên miền chính thống bên dưới
+ *    (có thể thay bằng WEB_SEARCH_ALLOWED_DOMAINS=a.vn,b.vn).
+ */
+const DEFAULT_ALLOWED_DOMAINS = [
+  "nhandan.vn",
+  "baochinhphu.vn",
+  "chinhphu.vn",
+  "qdnd.vn",
+  "dangcongsan.vn",
+  "tapchicongsan.org.vn",
+  "vnanet.vn",
+  "quochoi.vn",
+  "mod.gov.vn",
+];
+
+export function isWebSearchEnabled(): boolean {
+  return (process.env.WEB_SEARCH_ENABLED ?? "true").toLowerCase() !== "false";
+}
+
+export function allowedWebDomains(): string[] {
+  const custom = (process.env.WEB_SEARCH_ALLOWED_DOMAINS || "")
+    .split(",")
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  return custom.length > 0 ? custom : DEFAULT_ALLOWED_DOMAINS;
+}
+
+export function isAllowedUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return allowedWebDomains().some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
 export async function searchWeb(query: string): Promise<SearchResult[]> {
+  if (!isWebSearchEnabled()) return [];
+  const siteFilter = allowedWebDomains()
+    .map((d) => `site:${d}`)
+    .join(" OR ");
   // Try up to 2 times
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const encoded = encodeURIComponent(query);
+      const encoded = encodeURIComponent(`${query} (${siteFilter})`);
       const url = `https://html.duckduckgo.com/html/?q=${encoded}`;
 
-      console.log(`[WebSearch] Attempt ${attempt} - Query: "${query}"`);
+      console.log(`[WebSearch] Attempt ${attempt} (len=${query.length})`);
 
       const response = await fetch(url, {
         headers: {
@@ -30,8 +73,12 @@ export async function searchWeb(query: string): Promise<SearchResult[]> {
       }
 
       const html = await response.text();
-      const results = parseDuckDuckGoResults(html);
-      console.log(`[WebSearch] Found ${results.length} results for "${query}"`);
+      if (html.includes("anomaly-modal") || html.includes("anomaly.js")) {
+        console.warn("[WebSearch] Nhà cung cấp tìm kiếm đang chặn truy vấn tự động — bỏ qua kết quả web");
+        return [];
+      }
+      const results = parseDuckDuckGoResults(html).filter((r) => isAllowedUrl(r.url));
+      console.log(`[WebSearch] Found ${results.length} results from allowed domains`);
       return results;
     } catch (error) {
       console.error(`[WebSearch] Attempt ${attempt} error:`, (error as Error).message);
@@ -91,6 +138,7 @@ function stripHtml(html: string): string {
 }
 
 export async function fetchPageContent(url: string): Promise<string> {
+  if (!isWebSearchEnabled() || !isAllowedUrl(url)) return "";
   try {
     console.log(`[WebSearch] Fetching page: ${url}`);
     const response = await fetch(url, {

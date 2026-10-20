@@ -13,6 +13,7 @@ import { Sidebar } from "@/components/Sidebar";
 export function LayoutInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isWidget = pathname.startsWith("/widget");
+  const isLogin = pathname === "/login";
 
   // Override body styles for widget routes
   useEffect(() => {
@@ -26,6 +27,11 @@ export function LayoutInner({ children }: { children: React.ReactNode }) {
       document.body.style.margin = "";
     }
   }, [isWidget]);
+
+  // Login: full-screen, no sidebar
+  if (isLogin) {
+    return <div className="h-full w-full overflow-hidden">{children}</div>;
+  }
 
   // Widget routes: full-screen, no sidebar, no padding
   if (isWidget) {

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getBot, updateBot } from "@/lib/bot-store";
+import { clientIp, requireAuth } from "@/lib/auth";
+import { audit } from "@/lib/audit";
 
 export async function GET(
   _request: NextRequest,
@@ -50,10 +52,13 @@ export async function GET(
   }
 }
 
+// Chỉ Quản trị được sửa cấu hình bot (GET bên trên là cấu hình công khai cho widget, không chứa system_prompt).
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request, ["admin"]);
+  if (!auth.ok) return auth.response;
   try {
     const { id } = await params;
     const body = await request.json();
@@ -72,6 +77,13 @@ export async function PUT(
       return NextResponse.json({ error: "Bot không tồn tại" }, { status: 404 });
     }
 
+    await audit({
+      actor: auth.session.username,
+      role: auth.session.role,
+      action: "bot_update",
+      target: id,
+      ip: clientIp(request),
+    });
     return NextResponse.json({ bot, message: "Đã cập nhật bot" });
   } catch (error) {
     console.error("Update bot error:", error);

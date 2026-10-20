@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createBot, listBots, deleteBot } from "@/lib/bot-store";
+import { clientIp, requireAuth } from "@/lib/auth";
+import { audit } from "@/lib/audit";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request, ["admin"]);
+  if (!auth.ok) return auth.response;
   try {
     const bots = await listBots();
     return NextResponse.json({ bots });
@@ -15,6 +19,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request, ["admin"]);
+  if (!auth.ok) return auth.response;
   try {
     const body = await request.json();
 
@@ -35,6 +41,14 @@ export async function POST(request: NextRequest) {
       allowed_domains: body.allowed_domains,
     });
 
+    await audit({
+      actor: auth.session.username,
+      role: auth.session.role,
+      action: "bot_create",
+      target: bot.id,
+      detail: { name: bot.name },
+      ip: clientIp(request),
+    });
     return NextResponse.json({ bot, message: `Đã tạo bot "${bot.name}"` });
   } catch (error) {
     console.error("Create bot error:", error);
@@ -46,12 +60,21 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const auth = await requireAuth(request, ["admin"]);
+  if (!auth.ok) return auth.response;
   try {
     const { id } = await request.json();
     if (!id) {
       return NextResponse.json({ error: "Thiếu ID bot" }, { status: 400 });
     }
     await deleteBot(id);
+    await audit({
+      actor: auth.session.username,
+      role: auth.session.role,
+      action: "bot_delete",
+      target: id,
+      ip: clientIp(request),
+    });
     return NextResponse.json({ message: "Đã xóa bot" });
   } catch (error) {
     console.error("Delete bot error:", error);

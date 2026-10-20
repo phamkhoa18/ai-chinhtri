@@ -42,3 +42,16 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# rag-service (Python)
+rag-service/.venv/
+rag-service/.bin/
+rag-service/qdrant_storage/
+rag-service/qdrant_snapshots/
+__pycache__/
+.pytest_cache/
+!.env.example
+
+# sao lưu dữ liệu (chứa dữ liệu người dùng — không đưa lên git)
+/backups/
+rag-service/.qdrant-initialized

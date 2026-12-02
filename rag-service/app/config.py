@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     # ── Embedding (FPT AI, tương thích OpenAI) ──
     fpt_api_key: str = ""
-    fpt_api_base_url: str = "https://mkp-api.fptcloud.com/v1"
+    fpt_api_base_url: str = "https://token-api.fpt.ai/v1"
     fpt_embedding_model: str = "Vietnamese_Embedding"
     embedding_batch_size: int = 16
     embedding_concurrency: int = 4
